@@ -1,0 +1,61 @@
+name: Windows RDP via Ngrok
+
+on: [push]
+
+jobs:
+  rdp-setup:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+    - name: Download and extract Ngrok
+      run: |
+        Invoke-WebRequest "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-stable-windows-amd64.zip" -OutFile ngrok.zip
+        Expand-Archive ngrok.zip -DestinationPath .
+        Remove-Item ngrok.zip -Force
+
+    - name: Authenticate Ngrok
+      run: .\ngrok.exe authtoken ${{ secrets.NGROK_AUTHTOKEN }}
+
+    - name: Enable Remote Desktop
+      run: |
+        Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" -Name "fDenyTSConnections" -Value 0
+        Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+
+    - name: Create RDP User
+      run: |
+        if (-not (Get-LocalUser -Name 'kirolos' -ErrorAction SilentlyContinue)) {
+          net user kirolos Kiro@2025Abc /add
+        }
+        net localgroup administrators kirolos /add
+      shell: pwsh
+
+    - name: Start Ngrok and display connection info
+      run: |
+        Start-Process -FilePath "$pwd\ngrok.exe" -ArgumentList "tcp 3389 --log=stdout" -NoNewWindow -RedirectStandardOutput ngrok.log
+
+        $timeout = 60
+        $tunnelUrl = $null
+
+        while ($timeout -gt 0 -and -not $tunnelUrl) {
+          Start-Sleep -Seconds 5
+          $timeout -= 5
+          try {
+            $response = Invoke-RestMethod -Uri "http://localhost:4040/api/tunnels"
+            $tunnelUrl = $response.tunnels[0].public_url -replace "tcp://", ""
+          } catch {}
+        }
+
+        if (-not $tunnelUrl) {
+          Write-Output "::error::Ngrok tunnel failed"
+          Get-Content ngrok.log
+          exit 1
+        }
+
+        Write-Output "========== RDP INFO =========="
+        Write-Output "Address : $tunnelUrl"
+        Write-Output "Username: kirolos"
+        Write-Output "Password: Kiro@2025Abc"
+        Write-Output "=============================="
+
+        while ($true) { Start-Sleep -Seconds 300 }
